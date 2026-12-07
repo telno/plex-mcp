@@ -10,6 +10,7 @@ export type PlexTvOptions = { fetchImpl?: FetchLike; clientId?: string; product?
 export type TautulliOptions = { baseUrl: string; apiKey: string; fetchImpl?: FetchLike };
 type PlexTag = { tag: string };
 export type PlexPart = { file?: string; size?: number };
+export type PlexRatingEntry = { image: string; type: string; value: number };
 type PlexMedia = { Part?: PlexPart[]; videoResolution?: string; videoCodec?: string; audioCodec?: string };
 
 export type PlexMetadata = {
@@ -32,6 +33,12 @@ export type PlexMetadata = {
   index?: number;
   rating?: number;
   audienceRating?: number;
+  /** Names the source of `rating`, e.g. rottentomatoes://image.rating.ripe. */
+  ratingImage?: string;
+  /** Names the source of `audienceRating`, e.g. rottentomatoes://image.rating.upright. */
+  audienceRatingImage?: string;
+  /** Every source-tagged score (RT, IMDb, TMDB). Plex sends it only on a single-item fetch. */
+  Rating?: PlexRatingEntry[];
   userRating?: number;
   contentRating?: string;
   duration?: number;

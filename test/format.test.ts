@@ -136,3 +136,67 @@ test("sessionDict computes progress", () => {
   assert.equal(d.state, "playing");
   assert.equal(d.show, "WWE: Unreal");
 });
+
+const RT_MOVIE = {
+  type: "movie", title: "Primetime", ratingKey: "1", year: 2026,
+  rating: 8.7, ratingImage: "rottentomatoes://image.rating.ripe",
+  audienceRating: 7.8, audienceRatingImage: "rottentomatoes://image.rating.upright",
+  Media: [{ videoResolution: "1080" }, { videoResolution: "720" }],
+};
+
+test("movie: RT scores come from the rating images as percents with status", () => {
+  const d = itemDict(RT_MOVIE);
+  assert.equal(d.rtCritic, 87);
+  assert.equal(d.rtCriticStatus, "fresh");
+  assert.equal(d.rtAudience, 78);
+  assert.equal(d.rtAudienceStatus, "upright");
+  assert.equal(d.ratingSource, "rottentomatoes");
+  assert.equal(d.audienceRatingSource, "rottentomatoes");
+  assert.equal(d.resolution, "1080"); // first version
+  assert.equal(d.rating, 8.7); // the raw fields stay
+});
+
+test("movie: rotten and spilled icons map to statuses", () => {
+  const d = itemDict({ ...RT_MOVIE, rating: 2.1, ratingImage: "rottentomatoes://image.rating.rotten", audienceRating: 3.4, audienceRatingImage: "rottentomatoes://image.rating.spilled" });
+  assert.equal(d.rtCriticStatus, "rotten");
+  assert.equal(d.rtAudienceStatus, "spilled");
+  assert.equal(d.rtCritic, 21);
+});
+
+test("movie: an IMDb audience fallback is never reported as Rotten Tomatoes", () => {
+  const d = itemDict({ ...RT_MOVIE, audienceRating: 6.2, audienceRatingImage: "imdb://image.rating" });
+  assert.equal(d.rtAudience, null);
+  assert.equal(d.rtAudienceStatus, null);
+  assert.equal(d.imdbRating, 6.2);
+  assert.equal(d.audienceRatingSource, "imdb");
+});
+
+test("show: TMDB listing score is not RT; Rating[] supplies the RT score", () => {
+  const listing = { type: "show", title: "Carrie", ratingKey: "4", audienceRating: 8.2, audienceRatingImage: "themoviedb://image.rating" };
+  const d = itemDict(listing);
+  assert.equal(d.rtCritic, null);
+  assert.equal(d.rtAudience, null);
+  assert.equal(d.tmdbRating, 8.2);
+  assert.equal(d.audienceRatingSource, "themoviedb");
+  assert.equal(d.ratingSource, null);
+  const full = itemDict({ ...listing, Rating: [
+    { image: "imdb://image.rating", type: "audience", value: 7.8 },
+    { image: "rottentomatoes://image.rating.ripe", type: "critic", value: 8.5 },
+    { image: "rottentomatoes://image.rating.upright", type: "audience", value: 8.2 },
+    { image: "themoviedb://image.rating", type: "audience", value: 8.2 },
+  ] });
+  assert.equal(full.rtCritic, 85);
+  assert.equal(full.rtCriticStatus, "fresh");
+  assert.equal(full.rtAudience, 82);
+  assert.equal(full.imdbRating, 7.8);
+});
+
+test("no ratings or media → nulls, not crash", () => {
+  const d = itemDict({ type: "movie", title: "Home video", ratingKey: "9" });
+  for (const f of ["rtCritic", "rtAudience", "rtCriticStatus", "imdbRating", "tmdbRating", "ratingSource", "audienceRatingSource", "resolution"]) assert.equal(d[f], null, f);
+});
+
+test("episode carries resolution when Plex sends Media", () => {
+  assert.equal(itemDict({ ...EPISODE, Media: [{ videoResolution: "720" }] }).resolution, "720");
+  assert.equal(itemDict(EPISODE).resolution, null);
+});

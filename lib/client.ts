@@ -36,6 +36,11 @@ function mediaItemFromJson(value: unknown) {
   };
 }
 
+function ratingEntryFromJson(value: unknown) {
+  if (!isRecord(value) || !isString(value.image) || !isString(value.type) || !isNumber(value.value)) return undefined;
+  return { image: value.image, type: value.type, value: value.value };
+}
+
 const mediaFromJson = (value: unknown) => Array.isArray(value) ? parseAll(value, mediaItemFromJson) : undefined;
 
 function metadataFromJson(value: unknown): PlexMetadata | undefined {
@@ -61,6 +66,9 @@ function metadataFromJson(value: unknown): PlexMetadata | undefined {
     index: numberOrUndefined(value.index),
     rating: numberOrUndefined(value.rating),
     audienceRating: numberOrUndefined(value.audienceRating),
+    ratingImage: stringOrUndefined(value.ratingImage),
+    audienceRatingImage: stringOrUndefined(value.audienceRatingImage),
+    Rating: Array.isArray(value.Rating) ? parseAll(value.Rating, ratingEntryFromJson) : undefined,
     userRating: numberOrUndefined(value.userRating),
     contentRating: stringOrUndefined(value.contentRating),
     duration: numberOrUndefined(value.duration),

@@ -138,15 +138,20 @@ export async function fetchItems(client: PlexClient, keys: readonly string[]): P
 }
 
 /** A listing names only some of its items' collections, so detail records
- *  take them from the items' full metadata. */
+ *  take them from the items' full metadata, along with scores and media. */
 export async function withCollections(client: PlexClient, container: PlexMediaContainer): Promise<PlexMediaContainer> {
   const items = container.Metadata ?? [];
   // Plex can list an item without its ratingKey, and that item has no full metadata to fetch.
   const keys = items.flatMap((item) => (item.ratingKey === undefined ? [] : [item.ratingKey]));
   if (!keys.length) return container;
   const full = await fetchItems(client, keys);
-  const byKey = new Map(full.map((item) => [item.ratingKey, item.Collection]));
-  return { ...container, Metadata: items.map((item) => ({ ...item, Collection: byKey.get(item.ratingKey) ?? item.Collection })) };
+  const byKey = new Map(full.map((item) => [item.ratingKey, item]));
+  // Rating[] (a show's Rotten Tomatoes score) and Media (an episode's resolution)
+  // also come only from the full metadata.
+  return { ...container, Metadata: items.map((item) => {
+    const fullItem = byKey.get(item.ratingKey);
+    return { ...item, Collection: fullItem?.Collection ?? item.Collection, Rating: fullItem?.Rating ?? item.Rating, Media: fullItem?.Media ?? item.Media };
+  }) };
 }
 
 const EXTERNAL_ID = /^(?<scheme>imdb|tmdb|tvdb):(?:\/\/)?(?<id>[^\s/]+)$/i;

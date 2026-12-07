@@ -20,6 +20,47 @@ export function isWatched(metadata: PlexMetadata): boolean {
   return (metadata.viewCount ?? 0) > 0;
 }
 
+/** The source named by a Plex rating image, e.g. "rottentomatoes" from
+ *  rottentomatoes://image.rating.ripe. */
+const imageSource = (image: string | undefined): string | null => image?.match(/^([a-z]+):\/\//)?.[1] ?? null;
+const imageIcon = (image: string | undefined): string | null => image?.split("/").pop()?.replace(/^image\.rating\./, "") ?? null;
+/** Plex scores run 0-10. Rotten Tomatoes shows them as percents. */
+const percent = (score: number): number => Math.round(score * 10);
+const CRITIC_STATUS: Record<string, string> = { ripe: "fresh", rotten: "rotten", certified: "certified-fresh" };
+const AUDIENCE_STATUS: Record<string, string> = { upright: "upright", spilled: "spilled" };
+
+/** Scores with their sources. The listing fields (`rating`, `audienceRating`)
+ *  carry no source on their own: Plex names it in ratingImage and
+ *  audienceRatingImage, and `audienceRating` can fall back to IMDb or TMDB when
+ *  Rotten Tomatoes has none. Rotten Tomatoes values are 0-100, never taken from
+ *  another source. A single-item fetch also carries `Rating[]`, which holds the
+ *  Rotten Tomatoes score for a show, whose listing fields hold TMDB's. */
+export function scoreFields(metadata: PlexMetadata): ToolRecord {
+  let rtCritic: number | null = null, rtAudience: number | null = null;
+  let rtCriticStatus: string | null = null, rtAudienceStatus: string | null = null;
+  let imdb: number | null = null, tmdb: number | null = null;
+  const note = (image: string | undefined, type: string, value: number | undefined) => {
+    if (value === undefined || value === null) return;
+    const source = imageSource(image), icon = imageIcon(image);
+    if (source === "rottentomatoes" && type === "critic") { rtCritic ??= percent(value); rtCriticStatus ??= (icon && CRITIC_STATUS[icon]) || null; }
+    else if (source === "rottentomatoes" && type === "audience") { rtAudience ??= percent(value); rtAudienceStatus ??= (icon && AUDIENCE_STATUS[icon]) || null; }
+    else if (source === "imdb") imdb ??= value;
+    else if (source === "themoviedb") tmdb ??= value;
+  };
+  for (const entry of metadata.Rating ?? []) note(entry.image, entry.type, entry.value);
+  note(metadata.ratingImage, "critic", metadata.rating);
+  note(metadata.audienceRatingImage, "audience", metadata.audienceRating);
+  return {
+    rtCritic, rtCriticStatus, rtAudience, rtAudienceStatus,
+    imdbRating: imdb, tmdbRating: tmdb,
+    ratingSource: metadata.rating === undefined ? null : imageSource(metadata.ratingImage),
+    audienceRatingSource: metadata.audienceRating === undefined ? null : imageSource(metadata.audienceRatingImage),
+  };
+}
+
+/** The first version's resolution (1080, 720, sd...), or null when Plex sent no Media. */
+export const resolutionOf = (metadata: PlexMetadata): string | null => metadata.Media?.[0]?.videoResolution ?? null;
+
 export function itemDict(metadata: PlexMetadata, detail = false): ToolRecord {
   const record: ToolRecord = {
     title: metadata.title,
@@ -40,6 +81,8 @@ export function itemDict(metadata: PlexMetadata, detail = false): ToolRecord {
         userRating: metadata.userRating ?? null,
         contentRating: metadata.contentRating ?? null,
         durationMin: mins(metadata.duration),
+        resolution: resolutionOf(metadata),
+        ...scoreFields(metadata),
       });
       break;
     case "show":
@@ -49,6 +92,7 @@ export function itemDict(metadata: PlexMetadata, detail = false): ToolRecord {
         episodesWatched: metadata.viewedLeafCount ?? 0,
         genres: tags(metadata.Genre),
         contentRating: metadata.contentRating ?? null,
+        ...scoreFields(metadata),
       });
       break;
     case "season":
@@ -65,6 +109,7 @@ export function itemDict(metadata: PlexMetadata, detail = false): ToolRecord {
         season: metadata.parentIndex ?? null,
         episode: metadata.index ?? null,
         durationMin: mins(metadata.duration),
+        resolution: resolutionOf(metadata),
       });
       break;
     case "artist":
