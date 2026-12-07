@@ -21,6 +21,11 @@
  *                    path containing it is served as /mcp (for public proxies).
  *                    It is the only auth on a write-capable endpoint. At least
  *                    16 characters of letters, digits, -, _, . or ~.
+ *   MCP_AUTH_TOKEN   bearer token for http mode: every request to /mcp must send
+ *                    "Authorization: Bearer <token>". Unlike the path secret it
+ *                    stays out of URLs and logs. Counts as auth, so it can be
+ *                    used in place of MCP_PATH_SECRET (or with it). At least
+ *                    16 characters of letters, digits, -, _, . or ~.
  *   MCP_ALLOW_NO_AUTH=1  explicit opt-out of that requirement. Only safe when
  *                    the listener is not reachable from an untrusted network
  *   PLEX_ALLOW_PLAYBACK=1  register list_clients / play_item (off by default)
@@ -118,12 +123,13 @@ const options: ServerOptions = {
 const surface = options.readOnly ? " (read-only)" : "";
 if (mode === "http") {
   const pathSecret = process.env.MCP_PATH_SECRET || undefined;
+  const bearerToken = process.env.MCP_AUTH_TOKEN || undefined;
   // Refuse to serve write-capable tools with no auth. A missing env var must
   // fail loudly rather than silently publishing an open endpoint.
-  if (!pathSecret && process.env.MCP_ALLOW_NO_AUTH !== "1") {
+  if (!pathSecret && !bearerToken && process.env.MCP_ALLOW_NO_AUTH !== "1") {
     console.error(
-      "MCP_PATH_SECRET is required in http mode. It is the only auth on a " +
-        "write-capable endpoint. Set it, or set MCP_ALLOW_NO_AUTH=1 if this " +
+      "MCP_AUTH_TOKEN or MCP_PATH_SECRET is required in http mode. It is the only auth on a " +
+        "write-capable endpoint. Set one, or set MCP_ALLOW_NO_AUTH=1 if this " +
         "listener is unreachable from untrusted networks."
     );
     process.exit(1);
@@ -139,12 +145,20 @@ if (mode === "http") {
     );
     process.exit(1);
   }
+  if (bearerToken && !/^[A-Za-z0-9._~-]{16,}$/.test(bearerToken)) {
+    console.error(
+      "MCP_AUTH_TOKEN must be at least 16 characters of letters, digits, " +
+        "-, _, . or ~ (openssl rand -hex 32 makes one)"
+    );
+    process.exit(1);
+  }
   const toolNames = Object.keys(buildTools(client, options));
   let httpServer: Awaited<ReturnType<typeof startHttp>>;
   try {
     httpServer = await startHttp({
       ...listenAddress(process.env),
       pathSecret,
+      bearerToken,
       createMcpServer: () => buildServer(client, options).server,
     });
   } catch (error) {
@@ -167,8 +181,8 @@ if (mode === "http") {
   if (!address || typeof address === "string") throw new Error("HTTP server did not bind a TCP address");
   // The secret stays out of the log, but the path shows where it goes, so the
   // logged URL is one a client can use once the placeholder is filled in.
-  const [endpointPath, authNote] = pathSecret
-    ? ["/<MCP_PATH_SECRET>/mcp", ""]
+  const [endpointPath, authNote] = pathSecret || bearerToken
+    ? [pathSecret ? "/<MCP_PATH_SECRET>/mcp" : "/mcp", bearerToken ? ". Bearer token required" : ""]
     : ["/mcp", ". UNAUTHENTICATED (MCP_ALLOW_NO_AUTH=1)"];
   console.error(
     `plex-mcp ${version} listening on http://${address.family === "IPv6" ? `[${address.address}]` : address.address}:${address.port}${endpointPath}: ` +

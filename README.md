@@ -274,6 +274,7 @@ that are unreachable from untrusted networks).
 | `PORT` | no | HTTP listen port, an integer from 0 to 65535 (default 8627) |
 | `MCP_HOST` | no | HTTP listen address (default `127.0.0.1`, or `0.0.0.0` in the image) |
 | `MCP_PATH_SECRET` | http mode | capability-URL secret, required in http mode (at least 16 characters of letters, digits, `-`, `_`, `.` or `~`) |
+| `MCP_AUTH_TOKEN` | no | bearer token: every request to `/mcp` must send `Authorization: Bearer <token>`. Keeps the credential out of URLs and logs. Counts as the auth http mode requires, in place of `MCP_PATH_SECRET` or together with it (at least 16 characters of letters, digits, `-`, `_`, `.` or `~`) |
 | `MCP_ALLOW_NO_AUTH` | no | `1` to run http mode without a secret (trusted networks only) |
 | `PLEX_ALLOW_PLAYBACK` | no | `1` registers `list_clients` / `play_item` |
 | `PLEX_READ_ONLY` | no | `1` registers no write or playback tools, whatever `PLEX_ALLOW_PLAYBACK` says (`0`, empty or unset registers them) |

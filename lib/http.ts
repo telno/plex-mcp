@@ -5,6 +5,7 @@
  * state lives in Plex, so statelessness is safe and survives restarts.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { isIPv6 } from "node:net";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -109,6 +110,16 @@ function pathnameOf(target: string | undefined): string | undefined {
   }
 }
 
+/** True when `header` is `Authorization: Bearer <token>` for exactly `token`.
+ *  Both sides are hashed first, so the comparison takes the same time whatever
+ *  the lengths and no prefix of the token can be found by timing. */
+export function bearerMatches(header: string | undefined, token: string): boolean {
+  const presented = /^Bearer +(\S+)$/i.exec(header ?? "")?.[1];
+  if (presented === undefined) return false;
+  const digest = (value: string) => createHash("sha256").update(value).digest();
+  return timingSafeEqual(digest(presented), digest(token));
+}
+
 /** Answer with a JSON-RPC error that names no request (`id: null`). */
 function sendError(res: ServerResponse, status: number, code: number, message: string): void {
   res.writeHead(status, { "Content-Type": "application/json" });
@@ -127,13 +138,17 @@ export function listenAddress(env: NodeJS.ProcessEnv): { port: number; host?: st
   return { port, host: env.MCP_HOST || undefined };
 }
 
-export function startHttp({ port, host = "127.0.0.1", createMcpServer, pathSecret }: {
+export function startHttp({ port, host = "127.0.0.1", createMcpServer, pathSecret, bearerToken }: {
   port: number;
   /** Listen address. Loopback by default, as the spec asks of a local
    *  server. The container image sets `0.0.0.0`. */
   host?: string;
   createMcpServer: () => McpServer;
   pathSecret?: string;
+  /** When set, every MCP request must carry `Authorization: Bearer <token>`.
+   *  It travels in a header, so it stays out of URLs, proxy access logs and
+   *  shell history. It combines with pathSecret: each one set is required. */
+  bearerToken?: string;
 }): Promise<Server> {
   const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     // close() drops the keep-alive sockets that are idle when it is called.
@@ -165,6 +180,10 @@ export function startHttp({ port, host = "127.0.0.1", createMcpServer, pathSecre
     const isMcp = pathSecret ? pathname.includes(pathSecret) : pathname === "/mcp";
     if (!isMcp) {
       res.writeHead(404).end();
+      return;
+    }
+    if (bearerToken && !bearerMatches(req.headers.authorization, bearerToken)) {
+      res.writeHead(401, { "WWW-Authenticate": "Bearer" }).end();
       return;
     }
     if (req.method !== "POST") {

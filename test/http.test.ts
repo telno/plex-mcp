@@ -2,7 +2,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { connect, type AddressInfo } from "node:net";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { listenAddress, originAllowed, startHttp } from "#dist/lib/http.js";
+import { bearerMatches, listenAddress, originAllowed, startHttp } from "#dist/lib/http.js";
 
 const httpServer = await startHttp({
   port: 0, // ephemeral
@@ -369,5 +369,64 @@ test("http: listenAddress takes PORT from 0 to 65535 and refuses anything else",
   assert.equal(listenAddress({ PORT: "65535" }).port, 65535);
   for (const bad of ["abc", "70000", "65536", "-1", "1.5", " 80", "0x50", "8e3"]) {
     assert.throws(() => listenAddress({ PORT: bad }), { message: `PORT must be an integer from 0 to 65535, not "${bad}"` });
+  }
+});
+
+test("bearerMatches: only an exact Bearer token passes", () => {
+  assert.equal(bearerMatches("Bearer abc123def456ghi7", "abc123def456ghi7"), true);
+  assert.equal(bearerMatches("bearer abc123def456ghi7", "abc123def456ghi7"), true);
+  for (const header of [undefined, "", "abc123def456ghi7", "Basic abc123def456ghi7", "Bearer", "Bearer abc123def456ghi", "Bearer abc123def456ghi7x", "Bearer a b"]) {
+    assert.equal(bearerMatches(header, "abc123def456ghi7"), false, String(header));
+  }
+});
+
+test("http: a configured bearerToken is REQUIRED on /mcp, and the token is never read from the URL", async () => {
+  const secured = await startHttp({
+    port: 0,
+    bearerToken: "b3arer-t0ken-value",
+    createMcpServer: () => new McpServer({ name: "plex-test", version: "0.0.0" }),
+  });
+  const sbase = `http://127.0.0.1:${(secured.address() as AddressInfo).port}`;
+  const body = JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "initialize",
+    params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "0" } },
+  });
+  const headers = (auth?: string) => ({ "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...(auth ? { Authorization: auth } : {}) });
+  try {
+    const none = await fetch(`${sbase}/mcp`, { method: "POST", headers: headers(), body });
+    assert.equal(none.status, 401);
+    assert.equal(none.headers.get("www-authenticate"), "Bearer");
+    assert.equal((await fetch(`${sbase}/mcp`, { method: "POST", headers: headers("Bearer wrong-token-value-x"), body })).status, 401);
+    // a token in the path is not auth
+    assert.equal((await fetch(`${sbase}/b3arer-t0ken-value/mcp`, { method: "POST", headers: headers(), body })).status, 404);
+    assert.equal((await fetch(`${sbase}/mcp?token=b3arer-t0ken-value`, { method: "POST", headers: headers(), body })).status, 401);
+    const ok = await fetch(`${sbase}/mcp`, { method: "POST", headers: headers("Bearer b3arer-t0ken-value"), body });
+    assert.equal(ok.status, 200);
+    assert.equal((await ok.json()).result.serverInfo.name, "plex-test");
+    assert.equal((await fetch(`${sbase}/health`)).status, 200, "health stays open");
+  } finally {
+    secured.close();
+  }
+});
+
+test("http: bearerToken and pathSecret together both have to match", async () => {
+  const secured = await startHttp({
+    port: 0,
+    pathSecret: "s3cr3t-t0ken",
+    bearerToken: "b3arer-t0ken-value",
+    createMcpServer: () => new McpServer({ name: "plex-test", version: "0.0.0" }),
+  });
+  const sbase = `http://127.0.0.1:${(secured.address() as AddressInfo).port}`;
+  const body = JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "initialize",
+    params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "0" } },
+  });
+  const h = { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: "Bearer b3arer-t0ken-value" };
+  try {
+    assert.equal((await fetch(`${sbase}/mcp`, { method: "POST", headers: h, body })).status, 404);
+    assert.equal((await fetch(`${sbase}/s3cr3t-t0ken/mcp`, { method: "POST", headers: { ...h, Authorization: "Bearer nope" }, body })).status, 401);
+    assert.equal((await fetch(`${sbase}/s3cr3t-t0ken/mcp`, { method: "POST", headers: h, body })).status, 200);
+  } finally {
+    secured.close();
   }
 });
