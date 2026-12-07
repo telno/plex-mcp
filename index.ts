@@ -26,6 +26,9 @@
  *                    stays out of URLs and logs. Counts as auth, so it can be
  *                    used in place of MCP_PATH_SECRET (or with it). At least
  *                    16 characters of letters, digits, -, _, . or ~.
+ *   MCP_ALLOWED_CIDRS  http mode source allowlist: comma-separated IPv4 CIDRs or
+ *                    addresses, e.g. "127.0.0.1,192.168.0.0/24". A peer outside
+ *                    them gets a 403 before any auth check. Unset allows any peer.
  *   MCP_ALLOW_NO_AUTH=1  explicit opt-out of that requirement. Only safe when
  *                    the listener is not reachable from an untrusted network
  *   PLEX_ALLOW_PLAYBACK=1  register list_clients / play_item (off by default)
@@ -42,7 +45,7 @@ import { makePlexTv } from "./lib/plextv.js";
 import { runLogin } from "./lib/login.js";
 import { makeTautulli } from "./lib/tautulli.js";
 import { buildServer, buildTools, version, type ServerOptions } from "./lib/server.js";
-import { listenAddress, startHttp } from "./lib/http.js";
+import { listenAddress, parseAllowedRanges, startHttp } from "./lib/http.js";
 
 if (process.argv[2] === "--version") {
   console.log(version);
@@ -152,6 +155,15 @@ if (mode === "http") {
     );
     process.exit(1);
   }
+  let allowedRanges: ReturnType<typeof parseAllowedRanges> | undefined;
+  if (process.env.MCP_ALLOWED_CIDRS) {
+    try {
+      allowedRanges = parseAllowedRanges(process.env.MCP_ALLOWED_CIDRS);
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exit(1);
+    }
+  }
   const toolNames = Object.keys(buildTools(client, options));
   let httpServer: Awaited<ReturnType<typeof startHttp>>;
   try {
@@ -159,6 +171,7 @@ if (mode === "http") {
       ...listenAddress(process.env),
       pathSecret,
       bearerToken,
+      allowedRanges,
       createMcpServer: () => buildServer(client, options).server,
     });
   } catch (error) {
@@ -182,7 +195,7 @@ if (mode === "http") {
   // The secret stays out of the log, but the path shows where it goes, so the
   // logged URL is one a client can use once the placeholder is filled in.
   const [endpointPath, authNote] = pathSecret || bearerToken
-    ? [pathSecret ? "/<MCP_PATH_SECRET>/mcp" : "/mcp", bearerToken ? ". Bearer token required" : ""]
+    ? [pathSecret ? "/<MCP_PATH_SECRET>/mcp" : "/mcp", (bearerToken ? ". Bearer token required" : "") + (allowedRanges ? `. Peers limited to ${process.env.MCP_ALLOWED_CIDRS}` : "")]
     : ["/mcp", ". UNAUTHENTICATED (MCP_ALLOW_NO_AUTH=1)"];
   console.error(
     `plex-mcp ${version} listening on http://${address.family === "IPv6" ? `[${address.address}]` : address.address}:${address.port}${endpointPath}: ` +

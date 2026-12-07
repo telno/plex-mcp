@@ -120,6 +120,43 @@ export function bearerMatches(header: string | undefined, token: string): boolea
   return timingSafeEqual(digest(presented), digest(token));
 }
 
+/** An IPv4 address as an unsigned 32-bit number, or undefined when it is not one. */
+function ipv4ToInt(address: string): number | undefined {
+  const parts = address.split(".");
+  if (parts.length !== 4 || !parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)) return undefined;
+  return parts.reduce((sum, part) => sum * 256 + Number(part), 0);
+}
+
+export type AllowedRange = { kind: "v4"; base: number; mask: number } | { kind: "exact"; address: string };
+
+/** Parse a comma-separated allowlist of IPv4 CIDR ranges (192.168.0.0/24), single IPv4
+ *  addresses, and single IPv6 addresses (::1). Throws naming the bad entry. */
+export function parseAllowedRanges(list: string): AllowedRange[] {
+  const ranges = list.split(",").map((entry) => entry.trim()).filter(Boolean).map((entry): AllowedRange => {
+    const [address = "", bits, ...rest] = entry.split("/");
+    const base = ipv4ToInt(address);
+    if (base !== undefined) {
+      const length = bits === undefined ? 32 : /^\d{1,2}$/.test(bits) ? Number(bits) : NaN;
+      if (rest.length || !(length >= 0 && length <= 32)) throw new Error(`MCP_ALLOWED_CIDRS has a bad range "${entry}"`);
+      const mask = length === 0 ? 0 : (0xffffffff << (32 - length)) >>> 0;
+      return { kind: "v4", base: (base & mask) >>> 0, mask };
+    }
+    if (bits === undefined && isIPv6(address)) return { kind: "exact", address: address.toLowerCase() };
+    throw new Error(`MCP_ALLOWED_CIDRS has a bad entry "${entry}". Use IPv4 CIDRs such as 192.168.0.0/24, or single addresses`);
+  });
+  if (!ranges.length) throw new Error("MCP_ALLOWED_CIDRS names no ranges");
+  return ranges;
+}
+
+/** True when the peer address is inside one of the ranges. An IPv4 peer on a dual-stack
+ *  socket arrives as ::ffff:a.b.c.d and is read as the IPv4 address. */
+export function addressAllowed(remote: string | undefined, ranges: readonly AllowedRange[]): boolean {
+  if (!remote) return false;
+  const address = remote.toLowerCase().replace(/^::ffff:/, "");
+  const asInt = ipv4ToInt(address);
+  return ranges.some((range) => range.kind === "v4" ? asInt !== undefined && ((asInt & range.mask) >>> 0) === range.base : range.address === address);
+}
+
 /** Answer with a JSON-RPC error that names no request (`id: null`). */
 function sendError(res: ServerResponse, status: number, code: number, message: string): void {
   res.writeHead(status, { "Content-Type": "application/json" });
@@ -138,7 +175,7 @@ export function listenAddress(env: NodeJS.ProcessEnv): { port: number; host?: st
   return { port, host: env.MCP_HOST || undefined };
 }
 
-export function startHttp({ port, host = "127.0.0.1", createMcpServer, pathSecret, bearerToken }: {
+export function startHttp({ port, host = "127.0.0.1", createMcpServer, pathSecret, bearerToken, allowedRanges }: {
   port: number;
   /** Listen address. Loopback by default, as the spec asks of a local
    *  server. The container image sets `0.0.0.0`. */
@@ -149,6 +186,9 @@ export function startHttp({ port, host = "127.0.0.1", createMcpServer, pathSecre
    *  It travels in a header, so it stays out of URLs, proxy access logs and
    *  shell history. It combines with pathSecret: each one set is required. */
   bearerToken?: string;
+  /** When set, only peers inside these ranges are served. Everything else gets a 403
+   *  before any other check, /health included. */
+  allowedRanges?: readonly AllowedRange[];
 }): Promise<Server> {
   const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     // close() drops the keep-alive sockets that are idle when it is called.
@@ -157,6 +197,10 @@ export function startHttp({ port, host = "127.0.0.1", createMcpServer, pathSecre
     res.on("finish", () => {
       if (!httpServer.listening) setImmediate(() => httpServer.closeIdleConnections());
     });
+    if (allowedRanges && !addressAllowed(req.socket.remoteAddress, allowedRanges)) {
+      res.writeHead(403).end();
+      return;
+    }
     if (!originAllowed(req.headers.origin, host)) {
       sendError(res, 403, -32600, "Origin not allowed");
       return;

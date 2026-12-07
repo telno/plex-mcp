@@ -2,7 +2,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { connect, type AddressInfo } from "node:net";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { bearerMatches, listenAddress, originAllowed, startHttp } from "#dist/lib/http.js";
+import { addressAllowed, bearerMatches, parseAllowedRanges, listenAddress, originAllowed, startHttp } from "#dist/lib/http.js";
 
 const httpServer = await startHttp({
   port: 0, // ephemeral
@@ -428,5 +428,33 @@ test("http: bearerToken and pathSecret together both have to match", async () =>
     assert.equal((await fetch(`${sbase}/s3cr3t-t0ken/mcp`, { method: "POST", headers: h, body })).status, 200);
   } finally {
     secured.close();
+  }
+});
+
+test("allowlist: CIDR membership, single addresses, and IPv4-mapped peers", () => {
+  const ranges = parseAllowedRanges("127.0.0.1, 192.168.0.0/24,::1");
+  for (const ok of ["127.0.0.1", "::ffff:127.0.0.1", "192.168.0.1", "192.168.0.255", "::ffff:192.168.0.170", "::1"]) assert.equal(addressAllowed(ok, ranges), true, ok);
+  for (const no of ["127.0.0.2", "192.168.1.1", "10.0.0.5", "192.169.0.1", "::2", "", undefined]) assert.equal(addressAllowed(no, ranges), false, String(no));
+  assert.equal(addressAllowed("8.8.8.8", parseAllowedRanges("0.0.0.0/0")), true);
+});
+
+test("allowlist: a bad entry throws naming it, and an empty list is refused", () => {
+  for (const bad of ["192.168.0.0/33", "192.168.0/24", "999.1.1.1", "evil.example", "10.0.0.0/8/1", "10.0.0.0/x"]) assert.throws(() => parseAllowedRanges(bad), /MCP_ALLOWED_CIDRS/, bad);
+  assert.throws(() => parseAllowedRanges(" , "), /names no ranges/);
+});
+
+test("http: a peer outside allowedRanges is 403 on every path, /health included", async () => {
+  const mk = (list: string) => startHttp({ port: 0, allowedRanges: parseAllowedRanges(list), createMcpServer: () => new McpServer({ name: "plex-test", version: "0.0.0" }) });
+  const denied = await mk("10.0.0.0/8");
+  const allowed = await mk("127.0.0.0/8");
+  try {
+    const d = `http://127.0.0.1:${(denied.address() as AddressInfo).port}`;
+    const a = `http://127.0.0.1:${(allowed.address() as AddressInfo).port}`;
+    assert.equal((await fetch(`${d}/health`)).status, 403);
+    assert.equal((await fetch(`${d}/mcp`, { method: "POST" })).status, 403);
+    assert.equal((await fetch(`${a}/health`)).status, 200);
+  } finally {
+    denied.close();
+    allowed.close();
   }
 });
